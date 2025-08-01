@@ -2,6 +2,7 @@
 
 #include "configs.cuh"
 #include "exception.cuh"
+#include <hip/hip_bfloat16.h>
 
 #ifndef SETUP_LAUNCH_CONFIG
 #ifndef DISABLE_SM90_FEATURES
@@ -78,7 +79,7 @@ cfg.dynamicSmemBytes = smem_size;
 
 #define SWITCH_TYPES(case_macro) \
     switch (type) { \
-        case CUDA_R_16BF: case_macro(nv_bfloat16); \
+        case CUDA_R_16BF: case_macro(hip_bfloat16); \
         default: EP_HOST_ASSERT(false and "Unsupported type"); \
     } while (false)
 

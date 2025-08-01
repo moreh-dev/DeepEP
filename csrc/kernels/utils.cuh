@@ -1,6 +1,7 @@
 #pragma once
 
 #include "exception.cuh"
+#include <hip/hip_vector_types.h>
 
 #define UNROLLED_WARP_COPY(UNROLL_FACTOR, LANE_ID, N, DST, SRC, LD_FUNC, ST_FUNC) \
 { \
@@ -44,114 +45,127 @@ struct PatternVisitor {
 };
 
 __device__ __forceinline__ void trap() {
-    asm("trap;");
+    asm volatile("s_trap 2");
 }
 
 __device__ __forceinline__ void memory_fence() {
-    asm volatile("fence.acq_rel.sys;":: : "memory");
+    __threadfence_system();
 }
 
 __device__ __forceinline__ void memory_fence_gpu() {
-    asm volatile("fence.acq_rel.gpu;":: : "memory");
+    __threadfence();
 }
 
 __device__ __forceinline__ void memory_fence_cta() {
-    asm volatile("fence.acq_rel.cta;":: : "memory");
+    asm volatile("s_waitcnt vmcnt(0) & lgkmcnt(0)" ::: "memory");
 }
 
-__device__  __forceinline__ void st_relaxed_sys_global(const int *ptr, int val) {
-    asm volatile("st.relaxed.sys.global.s32 [%0], %1;"::"l"(ptr), "r"(val) : "memory");
+__device__ __forceinline__ void st_relaxed_sys_global(const int *ptr, int val) {
+    asm volatile("global_store_dword %0, %1, off, slc" : : "v"(ptr), "v"(val) : "memory");
 }
 
-__device__  __forceinline__ void st_release_sys_global(const int *ptr, int val) {
-    asm volatile("st.release.sys.global.s32 [%0], %1;"::"l"(ptr), "r"(val) : "memory");
+__device__ __forceinline__ void st_release_sys_global(const int *ptr, int val) {
+    asm volatile("s_waitcnt lgkmcnt(0)\n\t"
+                 "global_store_dword %0, %1, off, slc" : : "v"(ptr), "v"(val) : "memory");
 }
 
-__device__  __forceinline__ void st_release_cta(const int *ptr, int val) {
-    asm volatile("st.release.cta.s32 [%0], %1;"::"l"(ptr), "r"(val) : "memory");
+__device__ __forceinline__ void st_release_cta(const int *ptr, int val) {
+    asm volatile("s_waitcnt lgkmcnt(0)\n\t"
+                 "global_store_dword %0, %1, off, glc" : : "v"(ptr), "v"(val) : "memory");
 }
 
 __device__ __forceinline__ int ld_acquire_sys_global(const int *ptr) {
     int ret;
-    asm volatile("ld.acquire.sys.global.s32 %0, [%1];" : "=r"(ret) : "l"(ptr));
+    asm volatile("global_load_dword %0, %1, off, slc\n\t"
+                 "s_waitcnt vmcnt(0)" : "=v"(ret) : "v"(ptr) : "memory");
     return ret;
 }
 
 __device__ __forceinline__ uint64_t ld_acquire_sys_global(const uint64_t *ptr) {
     uint64_t ret;
-    asm volatile("ld.acquire.sys.global.u64 %0, [%1];" : "=l"(ret) : "l"(ptr));
+    asm volatile("global_load_dwordx2 %0, %1, off, slc\n\t"
+                 "s_waitcnt vmcnt(0)" : "=v"(ret) : "v"(ptr) : "memory");
     return ret;
 }
 
 __device__ __forceinline__ int ld_acquire_global(const int *ptr) {
     int ret;
-    asm volatile("ld.acquire.gpu.global.s32 %0, [%1];" : "=r"(ret) : "l"(ptr));
+    asm volatile("global_load_dword %0, %1, off, glc\n\t"
+                 "s_waitcnt vmcnt(0)" : "=v"(ret) : "v"(ptr) : "memory");
     return ret;
 }
 
 __device__ __forceinline__ int atomic_add_release_sys_global(const int* ptr, int value) {
     int ret;
-    asm volatile("atom.add.release.sys.global.s32 %0, [%1], %2;" : "=r"(ret) : "l"(ptr), "r"(value));
+    asm volatile("s_waitcnt lgkmcnt(0)\n\t"
+                 "global_atomic_add %0, %1, %2, slc\n\t"
+                 "s_waitcnt vmcnt(0)" : "=v"(ret) : "v"(ptr), "v"(value) : "memory");
     return ret;
 }
 
 __device__ __forceinline__ int atomic_add_release_global(const int* ptr, int value) {
     int ret;
-    asm volatile("atom.add.release.gpu.global.s32 %0, [%1], %2;" : "=r"(ret) : "l"(ptr), "r"(value));
+    asm volatile("s_waitcnt lgkmcnt(0)\n\t"
+                 "global_atomic_add %0, %1, %2, glc\n\t"
+                 "s_waitcnt vmcnt(0)" : "=v"(ret) : "v"(ptr), "v"(value) : "memory");
     return ret;
 }
 
 __device__ __forceinline__ int ld_acquire_cta(const int *ptr) {
     int ret;
-    asm volatile("ld.acquire.cta.s32 %0, [%1];" : "=r"(ret) : "l"(ptr));
+    asm volatile("global_load_dword %0, %1, off, glc\n\t"
+                 "s_waitcnt vmcnt(0)" : "=v"(ret) : "v"(ptr) : "memory");
     return ret;
 }
-
 __device__ __forceinline__ uint8_t ld_na_relaxed(const uint8_t *ptr) {
-    uint16_t ret;
-    asm volatile("ld.relaxed.gpu.global.L1::no_allocate.b8 %0, [%1];" : "=h"(ret) : "l"(ptr));
+    unsigned int ret;
+    asm volatile("global_load_ubyte %0, %1, off, slc" : "=v"(ret) : "v"(ptr) : "memory");
     return static_cast<uint8_t>(ret);
 }
 
 __device__ __forceinline__ uint16_t ld_na_relaxed(const uint16_t *ptr) {
-    uint16_t ret;
-    asm volatile("ld.relaxed.gpu.global.L1::no_allocate.b16 %0, [%1];" : "=h"(ret) : "l"(ptr));
-    return ret;
+    unsigned int ret;
+    asm volatile("global_load_ushort %0, %1, off, slc" : "=v"(ret) : "v"(ptr) : "memory");
+    return static_cast<uint16_t>(ret);
 }
 
 __device__ __forceinline__ uint32_t ld_na_relaxed(const uint32_t *ptr) {
     uint32_t ret;
-    asm volatile("ld.relaxed.gpu.global.L1::no_allocate.b32 %0, [%1];" : "=r"(ret) : "l"(ptr));
+    asm volatile("global_load_dword %0, %1, off, slc" : "=v"(ret) : "v"(ptr) : "memory");
     return ret;
 }
 
 __device__ __forceinline__ uint64_t ld_na_relaxed(const uint64_t *ptr) {
     uint64_t ret;
-    asm volatile("ld.relaxed.gpu.global.L1::no_allocate.b64 %0, [%1];" : "=l"(ret) : "l"(ptr));
+    asm volatile("global_load_dwordx2 %0, %1, off, slc" : "=v"(ret) : "v"(ptr) : "memory");
     return ret;
 }
 
-__device__  __forceinline__ int ld_volatile_global(const int *ptr) {
+__device__ __forceinline__ int ld_volatile_global(const int *ptr) {
+    // with --offload-arch=gfx942, try return *const_cast<volatile int*>(ptr);
     int ret;
-    asm volatile("ld.volatile.global.s32 %0, [%1];" : "=r"(ret) : "l"(ptr));
+    asm volatile("global_load_dword %0, %1, off, glc" : "=v"(ret) : "v"(ptr) : "memory");
     return ret;
 }
 
-__device__  __forceinline__ float ld_volatile_global(const float *ptr) {
+__device__ __forceinline__ float ld_volatile_global(const float *ptr) {
+    // with --offload-arch=gfx942, try return *const_cast<volatile float*>(ptr);
     float ret;
-    asm volatile("ld.volatile.global.f32 %0, [%1];" : "=f"(ret) : "l"(ptr));
+    asm volatile("global_load_dword %0, %1, off, glc" : "=v"(ret) : "v"(ptr) : "memory");
     return ret;
 }
 
-__device__  __forceinline__ int64_t ld_volatile_global(const int64_t *ptr) {
+__device__ __forceinline__ int64_t ld_volatile_global(const int64_t *ptr) {
+    // with --offload-arch=gfx942, try return *const_cast<volatile int64_t*>(ptr);
     int64_t ret;
-    asm volatile("ld.volatile.global.s64 %0, [%1];" : "=l"(ret) : "l"(ptr));
+    asm volatile("global_load_dwordx2 %0, %1, off, glc" : "=v"(ret) : "v"(ptr) : "memory");
     return ret;
 }
 
-__device__  __forceinline__ int64_t ld_volatile_global(const uint64_t *ptr) {
+__device__ __forceinline__ int64_t ld_volatile_global(const uint64_t *ptr) {
+    // with --offload-arch=gfx942, try return *reinterpret_cast<volatile int64_t*>(const_cast<uint64_t*>(ptr));
     int64_t ret;
-    asm volatile("ld.volatile.global.u64 %0, [%1];" : "=l"(ret) : "l"(ptr));
+    asm volatile("global_load_dwordx2 %0, %1, off, glc" : "=v"(ret) : "v"(ptr) : "memory");
     return ret;
 }
 
@@ -172,77 +186,78 @@ template <>
 __device__  __forceinline__ uint8_t ld_nc_global(const uint8_t *ptr) {
     uint16_t ret;
     // NOTES: we must use `uint16_t` as inline ASM does not support 8-bit constraint letter (`h` below means unsigned 16-bit)
-    asm volatile(LD_NC_FUNC ".u8 %0, [%1];" : "=h"(ret) : "l"(ptr));
+    asm volatile("global_load_ubyte %0, %1, off, slc" : "=v"(ret) : "v"(ptr));
     return static_cast<uint8_t>(ret);
 }
 
 template <>
 __device__  __forceinline__ int ld_nc_global(const int *ptr) {
     int ret;
-    asm volatile(LD_NC_FUNC ".s32 %0, [%1];" : "=r"(ret) : "l"(ptr));
+    asm volatile("global_load_dword %0, %1, off, slc" : "=v"(ret) : "v"(ptr));
     return ret;
 }
 
 template <>
 __device__  __forceinline__ int64_t ld_nc_global(const int64_t *ptr) {
     int64_t ret;
-    asm volatile(LD_NC_FUNC ".s64 %0, [%1];" : "=l"(ret) : "l"(ptr));
+    asm volatile("global_load_dwordx2 %0, %1, off, slc" : "=v"(ret) : "v"(ptr));
     return ret;
 }
 
 template <>
 __device__  __forceinline__ float ld_nc_global(const float *ptr) {
     float ret;
-    asm volatile(LD_NC_FUNC ".f32 %0, [%1];" : "=f"(ret) : "l"(ptr));
+    asm volatile("global_load_dword %0, %1, off, slc" : "=v"(ret) : "v"(ptr));
     return ret;
 }
 
 template <>
 __device__  __forceinline__ int2 ld_nc_global(const int2 *ptr) {
     int2 ret;
-    asm volatile(LD_NC_FUNC ".v2.s32 {%0, %1}, [%2];" : "=r"(ret.x), "=r"(ret.y) : "l"(ptr));
+    asm volatile("global_load_dwordx2 %0, %1, off, slc" : "=v"(ret) : "v"(ptr));
     return ret;
 }
 
 template <>
 __device__  __forceinline__ int4 ld_nc_global(const int4 *ptr) {
     int4 ret;
-    asm volatile(LD_NC_FUNC ".v4.s32 {%0, %1, %2, %3}, [%4];"
-            : "=r"(ret.x), "=r"(ret.y), "=r"(ret.z), "=r"(ret.w) : "l"(ptr));
+    asm volatile("global_load_dwordx4 %0, %1, off, slc" : "=v"(ret) : "v"(ptr));
     return ret;
 }
 
 __device__ __forceinline__ void st_na_relaxed(const uint8_t *ptr, uint8_t val) {
-    asm volatile("st.relaxed.gpu.global.L1::no_allocate.b8 [%0], %1;" : : "l"(ptr), "h"(static_cast<uint16_t>(val)));
+    asm volatile("global_store_byte %0, %1, off, slc" : : "v"(ptr), "v"(val));
 }
 
 __device__ __forceinline__ void st_na_relaxed(const uint16_t *ptr, uint16_t val) {
-    asm volatile("st.relaxed.gpu.global.L1::no_allocate.b16 [%0], %1;" : : "l"(ptr), "h"(val));
+    asm volatile("global_store_short %0, %1, off, slc" : : "v"(ptr), "v"(val));
 }
 
 __device__ __forceinline__ void st_na_relaxed(const uint32_t *ptr, uint32_t val) {
-    asm volatile("st.relaxed.gpu.global.L1::no_allocate.b32 [%0], %1;" : : "l"(ptr), "r"(val));
+    asm volatile("global_store_dword %0, %1, off, slc" : : "v"(ptr), "v"(val));
 }
 
 __device__ __forceinline__ void st_na_relaxed(const int *ptr, int val) {
-    asm volatile("st.relaxed.gpu.global.L1::no_allocate.b32 [%0], %1;" : : "l"(ptr), "r"(val));
+    asm volatile("global_store_dword %0, %1, off, slc" : : "v"(ptr), "v"(val));
 }
 
 __device__ __forceinline__ void st_na_relaxed(const int4 *ptr, int4 val) {
-    asm volatile("st.relaxed.gpu.global.L1::no_allocate.v4.s32 [%0], {%1, %2, %3, %4};"
-            : : "l"(ptr), "r"(val.x), "r"(val.y), "r"(val.z), "r"(val.w));
+    asm volatile("global_store_dwordx4 %0, %1, off, slc" : : "v"(ptr), "v"(val));
 }
 
 __device__ __forceinline__ void st_na_release(const int *ptr, int val) {
-    asm volatile("st.release.gpu.global.L1::no_allocate.b32 [%0], %1;" : : "l"(ptr), "r"(val));
+    asm volatile("s_waitcnt lgkmcnt(0)\n\t"
+                 "global_store_dword %0, %1, off, slc" : : "v"(ptr), "v"(val));
 }
 
 __device__ __forceinline__ void st_na_release(const uint32_t *ptr, uint32_t val) {
-    asm volatile("st.release.gpu.global.L1::no_allocate.b32 [%0], %1;" : : "l"(ptr), "r"(val));
+    asm volatile("s_waitcnt lgkmcnt(0)\n\t"
+                 "global_store_dword %0, %1, off, slc" : : "v"(ptr), "v"(val));
 }
 
 __device__ __forceinline__ void st_na_release(const uint64_t *ptr, uint64_t val) {
-    asm volatile("st.release.gpu.global.L1::no_allocate.b64 [%0], %1;" : : "l"(ptr), "l"(val));
+    asm volatile("s_waitcnt lgkmcnt(0)\n\t"
+                 "global_store_dwordx2 %0, %1, off, slc" : : "v"(ptr), "v"(val));
 }
 
 // `st.global.L1::no_allocate` will be translated into `ST.E.NA.[width]` in SASS
@@ -260,34 +275,33 @@ __device__  __forceinline__ void st_na_global(const dtype_t *ptr, const dtype_t&
 
 template <>
 __device__  __forceinline__ void st_na_global(const int *ptr, const int& value) {
-    asm volatile(ST_NA_FUNC ".s32 [%0], %1;" ::"l"(ptr), "r"(value));
+    asm volatile("global_store_dword %0, %1, off, slc" ::"v"(ptr), "v"(value));
 }
 
 template <>
 __device__  __forceinline__ void st_na_global(const int64_t *ptr, const int64_t& value) {
-    asm volatile(ST_NA_FUNC ".s64 [%0], %1;" ::"l"(ptr), "l"(value));
+    asm volatile("global_store_dwordx2 %0, %1, off, slc" ::"v"(ptr), "v"(value));
 }
 
 template <>
 __device__  __forceinline__ void st_na_global(const float *ptr, const float& value) {
-    asm volatile(ST_NA_FUNC ".f32 [%0], %1;" ::"l"(ptr), "f"(value));
+    asm volatile("global_store_dword %0, %1, off, slc" ::"v"(ptr), "v"(value));
 }
 
 template <>
 __device__  __forceinline__ void st_na_global(const int4 *ptr, const int4& value) {
-    asm volatile(ST_NA_FUNC ".v4.s32 [%0], {%1, %2, %3, %4};"
-            ::"l"(ptr), "r"(value.x), "r"(value.y), "r"(value.z), "r"(value.w));
+    *const_cast<int4*>(ptr) = value;
 }
 
-__device__  __forceinline__ float log2f_approx(const float &x) {
+__device__ __forceinline__ float log2f_approx(const float &x) {
     float ret;
-    asm volatile("lg2.approx.f32 %0, %1;" : "=f"(ret) : "f"(x));
+    asm volatile("v_log_f32 %0, %1" : "=v"(ret) : "v"(x));
     return ret;
 }
 
-__device__  __forceinline__ float exp2f_approx(const float &x) {
+__device__ __forceinline__ float exp2f_approx(const float &x) {
     float ret;
-    asm volatile("ex2.approx.f32 %0, %1;" : "=f"(ret) : "f"(x));
+    asm volatile("v_exp_f32 %0, %1" : "=v"(ret) : "v"(x));
     return ret;
 }
 
@@ -412,14 +426,12 @@ __device__ __forceinline__ dtype_t broadcast(dtype_t& ptr, int src_lane_idx) {
     int recv_int_values[sizeof(dtype_t) / sizeof(int)];
     #pragma unroll
     for (int i = 0; i < sizeof(dtype_t) / sizeof(int); ++ i)
-        recv_int_values[i] = __shfl_sync(0xffffffff, send_int_values[i], src_lane_idx);
+        recv_int_values[i] = __shfl(send_int_values[i], src_lane_idx);
     return *reinterpret_cast<dtype_t*>(recv_int_values);
 }
 
 __forceinline__ __device__ int get_lane_id() {
-    int lane_id;
-    asm("mov.s32 %0, %laneid;" : "=r"(lane_id));
-    return lane_id;
+    return threadIdx.x & (warpSize - 1);
 }
 
 constexpr float kFP8Margin = 1e-4;
@@ -481,7 +493,7 @@ barrier_block(int** barrier_signal_ptrs, int rank) {
     auto start_time = clock64();
     while (true) {
         auto value = thread_id < kNumRanks ? ld_volatile_global(barrier_signal_ptrs[rank] + thread_id) : 0;
-        if (__all_sync(0xffffffff, value <= 0))
+        if (__all(value <= 0))
             break;
 
         if (clock64() - start_time > NUM_TIMEOUT_CYCLES and thread_id < kNumRanks) {
@@ -494,13 +506,17 @@ barrier_block(int** barrier_signal_ptrs, int rank) {
 
 __forceinline__ __device__ int atomic_cas_cta_acquire(int* addr, int x, int y) {
     int ret;
-    asm volatile("atom.acquire.cta.shared::cta.cas.b32 %0, [%1], %2, %3;" : "=r"(ret) : "l"(addr), "r"(x), "r"(y) : "memory");
+    asm volatile("ds_cas_b32 %0, %1, %2, %3\n\t"
+                 "s_waitcnt lgkmcnt(0)"
+                 : "=v"(ret) : "v"(addr), "v"(x), "v"(y) : "memory");
     return ret;
 }
 
 __forceinline__ __device__ int atomic_exch_cta_release(int* addr, int x) {
     int ret;
-    asm volatile("atom.release.cta.shared::cta.exch.b32 %0, [%1], %2;" : "=r"(ret) : "l"(addr), "r"(x) : "memory");
+    asm volatile("s_waitcnt lgkmcnt(0)\n\t"
+                 "ds_exch_b32 %0, %1, %2"
+                 : "=v"(ret) : "v"(addr), "v"(x) : "memory");
     return ret;
 }
 
@@ -526,11 +542,11 @@ __forceinline__ __device__ T warp_reduce(T value, Op op) {
                      kNumLanes ==  4 or kNumLanes == 2  or kNumLanes == 1,
                      "Invalid number of lanes");
 
-    if constexpr (kNumLanes >= 32) value = op(value, __shfl_xor_sync(0xffffffff, value, 16));
-    if constexpr (kNumLanes >= 16) value = op(value, __shfl_xor_sync(0xffffffff, value,  8));
-    if constexpr (kNumLanes >=  8) value = op(value, __shfl_xor_sync(0xffffffff, value,  4));
-    if constexpr (kNumLanes >=  4) value = op(value, __shfl_xor_sync(0xffffffff, value,  2));
-    if constexpr (kNumLanes >=  2) value = op(value, __shfl_xor_sync(0xffffffff, value,  1));
+    if constexpr (kNumLanes >= 32) value = op(value, __shfl_xor(value, 16));
+    if constexpr (kNumLanes >= 16) value = op(value, __shfl_xor(value,  8));
+    if constexpr (kNumLanes >=  8) value = op(value, __shfl_xor(value,  4));
+    if constexpr (kNumLanes >=  4) value = op(value, __shfl_xor(value,  2));
+    if constexpr (kNumLanes >=  2) value = op(value, __shfl_xor(value,  1));
     return value;
 }
 

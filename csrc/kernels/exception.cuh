@@ -45,7 +45,7 @@ do { \
 do { \
     if (not (cond)) { \
         printf("Assertion failed: %s:%d, condition: %s\n", __FILE__, __LINE__, #cond); \
-        asm("trap;"); \
+        asm("s_trap 2;"); \
     } \
 } while (0)
 #endif

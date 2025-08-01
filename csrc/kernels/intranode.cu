@@ -236,7 +236,7 @@ dispatch(int4* recv_x, float* recv_x_scales, int* recv_src_idx, int64_t* recv_to
         fence_barrier_init();
         EP_DEVICE_ASSERT(hidden_int4 % 2 == 0 and half_hidden_bytes + sizeof(uint64_t) <= kNumTMABytesPerWarp);
     }
-    __syncwarp();
+    __builtin_amdgcn_wave_barrier();
 #endif
 
     if (is_sender) {
@@ -256,7 +256,7 @@ dispatch(int4* recv_x, float* recv_x_scales, int* recv_src_idx, int64_t* recv_to
             value = channel_prefix_matrix[responsible_rank * num_channels + responsible_channel];
             st_relaxed_sys_global(channel_end_offset.buffer(), -value - 1);
         }
-        __syncwarp();
+        __builtin_amdgcn_wave_barrier();
 
         // Get tasks
         int token_start_idx, token_end_idx;
@@ -280,7 +280,7 @@ dispatch(int4* recv_x, float* recv_x_scales, int* recv_src_idx, int64_t* recv_to
                     trap();
                 }
             }
-            __syncwarp();
+            __builtin_amdgcn_wave_barrier();
 
             int chunk_token_idx = 0;
             while (chunk_token_idx < num_max_send_tokens and token_idx < token_end_idx) {
@@ -334,7 +334,8 @@ dispatch(int4* recv_x, float* recv_x_scales, int* recv_src_idx, int64_t* recv_to
 
             // Move tail index
             // NOTES: here all warps should share the same new tail
-            asm volatile("bar.sync %0, %1;" :: "r"(responsible_rank), "r"(num_threads_per_rank));
+            // asm volatile("bar.sync %0, %1;" :: "r"(responsible_rank), "r"(num_threads_per_rank));
+            __syncthreads();
             if (send_warp_id_in_rank == 0 and lane_id == 0)
                 st_release_sys_global(channel_tail_idx.buffer(), cached_channel_tail_idx);
         }
@@ -362,9 +363,9 @@ dispatch(int4* recv_x, float* recv_x_scales, int* recv_src_idx, int64_t* recv_to
                 recv_channel_offset[responsible_rank * num_channels + responsible_channel] = total_offset;
             num_tokens_to_recv -= total_offset;
         }
-        total_offset = __shfl_sync(0xffffffff, total_offset, 0);
+        total_offset = __shfl(total_offset, 0);
         total_offset += rank_offset;
-        num_tokens_to_recv = __shfl_sync(0xffffffff, num_tokens_to_recv, 0);
+        num_tokens_to_recv = __shfl(num_tokens_to_recv, 0);
 
         // Shared tail indices for different warps
         __shared__ volatile int shared_channel_tail_idx[kNumRanks];
@@ -390,7 +391,8 @@ dispatch(int4* recv_x, float* recv_x_scales, int* recv_src_idx, int64_t* recv_to
             }
 
             // Synchronize queue tail
-            asm volatile("bar.sync %0, %1;" :: "r"(responsible_rank), "r"(num_threads_per_rank));
+            // asm volatile("bar.sync %0, %1;" :: "r"(responsible_rank), "r"(num_threads_per_rank));
+            __syncthreads();
             cached_channel_tail_idx = shared_channel_tail_idx[responsible_rank];
 
             // Copy data
@@ -408,7 +410,7 @@ dispatch(int4* recv_x, float* recv_x_scales, int* recv_src_idx, int64_t* recv_to
                     mbarrier_wait(tma_mbarrier, tma_phase);
                     tma_store_1d(tma_buffer, shifted_recv_x_int4 + i * half_hidden_int4, half_hidden_bytes, false);
                 }
-                __syncwarp();
+                __builtin_amdgcn_wave_barrier();
 #else
                 UNROLLED_WARP_COPY(5, lane_id, hidden_int4, shifted_recv_x_int4, shifted_buffer_x_int4,
                                    ld_nc_global, st_na_global);
@@ -443,7 +445,8 @@ dispatch(int4* recv_x, float* recv_x_scales, int* recv_src_idx, int64_t* recv_to
             // Move queue
             cached_channel_head_idx += num_recv_tokens;
             total_offset += num_recv_tokens;
-            asm volatile("bar.sync %0, %1;" :: "r"(responsible_rank), "r"(num_threads_per_rank));
+            // asm volatile("bar.sync %0, %1;" :: "r"(responsible_rank), "r"(num_threads_per_rank));
+            __syncthreads();
             if (recv_warp_id_in_rank == num_recv_warps_per_rank - 1 and lane_id == 0)
                 st_relaxed_sys_global(channel_head_idx.buffer(), cached_channel_head_idx);
 
@@ -544,7 +547,7 @@ cached_notify_combine(void** buffer_ptrs, int* send_head, int num_channels, int 
             int token_idx = token_idx_tail - lane_id, expected_head = 0;
             auto current_head = (token_idx >= token_start_idx) ? __ldg(send_head + token_idx * kNumRanks + rank_id) : -1;
             for (int i = 0; i < min(32, token_idx_tail - token_start_idx + 1); ++ i) {
-                const int head = __shfl_sync(0xffffffff, current_head, i);
+                const int head = __shfl(current_head, i);
                 if (head < 0) {
                     if (lane_id == i)
                         expected_head = -last_head - 1;
@@ -661,7 +664,7 @@ combine(dtype_t* recv_x, float* recv_topk_weights,
                     trap();
                 }
             }
-            __syncwarp();
+            __builtin_amdgcn_wave_barrier();
 
             // Send by chunk
             #pragma unroll
@@ -686,7 +689,8 @@ combine(dtype_t* recv_x, float* recv_topk_weights,
             current_channel_tail_idx += num_round_tokens;
 
             // Move tail index
-            asm volatile("bar.sync %0, %1;" :: "r"(send_rank_id), "r"(num_threads_per_rank));
+            // asm volatile("bar.sync %0, %1;" :: "r"(send_rank_id), "r"(num_threads_per_rank));
+            __syncthreads();
             if (lane_id == 0 and send_warp_id_in_rank == 0)
                 st_release_sys_global(channel_tail_idx.buffer(), current_channel_tail_idx);
         }
@@ -708,7 +712,9 @@ combine(dtype_t* recv_x, float* recv_topk_weights,
             warp_channel_head_idx[recv_warp_id][lane_id] = 0;
         if (thread_id < kNumRanks)
             channel_tail_idx[thread_id] = 0;
-        asm volatile("bar.sync 0, %0;" :: "r"(kNumThreads));
+        // TODO. using cooperative_groups, tile.sync();
+        // asm volatile("bar.sync 0, %0;" :: "r"(kNumThreads));
+        __syncthreads();
 
         if (thread_id < 32) {
             int* channel_head_idx_ptr = static_cast<int*>(buffer_ptrs[rank]) + responsible_channel * kNumRanks + lane_id;
@@ -773,20 +779,20 @@ combine(dtype_t* recv_x, float* recv_topk_weights,
                     expected_head = ld_nc_global(send_head + token_idx * kNumRanks + lane_id);
 
                 auto start_time = clock64();
-                while (__any_sync(0xffffffff, channel_tail_idx[lane_id] <= expected_head and expected_head >= 0)) {
+                while (__any(channel_tail_idx[lane_id] <= expected_head and expected_head >= 0)) {
                     // Timeout check
                     if (clock64() - start_time > NUM_TIMEOUT_CYCLES) {
                         printf("DeepEP timeout for combine receivers, rank %d, responsible_channel = %d, expect = %d\n", rank, responsible_channel, expected_head);
                         trap();
                     }
                 }
-                __syncwarp();
+                __builtin_amdgcn_wave_barrier();
 
                 // Broadcast current heads
                 int num_topk_ranks = 0, topk_ranks[kNumRanks], slot_indices[kNumRanks];
                 #pragma unroll
                 for (int i = 0; i < kNumRanks; ++ i) {
-                    auto expected_head_i = __shfl_sync(0xffffffff, expected_head, i);
+                    auto expected_head_i = __shfl(expected_head, i);
                     if (expected_head_i >= 0) {
                         slot_indices[num_topk_ranks] = expected_head_i % num_recv_buffer_tokens;
                         topk_ranks[num_topk_ranks ++] = i;
@@ -797,7 +803,7 @@ combine(dtype_t* recv_x, float* recv_topk_weights,
 #ifndef DISABLE_SM90_FEATURES
                 if (lane_id == 0)
                     tma_store_wait();
-                __syncwarp();
+                __builtin_amdgcn_wave_barrier();
 #endif
 
                 // Reduce data with pipeline
@@ -844,7 +850,7 @@ combine(dtype_t* recv_x, float* recv_topk_weights,
                     // Wait TMA arrival
                     if (lane_id == 0)
                         tma_store_wait<kNumStages - 1>();
-                    __syncwarp();
+                    __builtin_amdgcn_wave_barrier();
 
                     // Write into TMA buffer
                     auto tma_stage_idx = (i / 32) % kNumStages;
@@ -852,13 +858,13 @@ combine(dtype_t* recv_x, float* recv_topk_weights,
 
                     // Issue TMA
                     tma_store_fence();
-                    __syncwarp();
+                    __builtin_amdgcn_wave_barrier();
                     if (lane_id == 0) {
                         auto tma_bytes = min(32, hidden_int4 - i) * static_cast<int>(sizeof(int4));
                         tma_store_1d(reinterpret_cast<int4*>(tma_buffer) + tma_stage_idx * 32,
                                      recv_int4 + token_idx * hidden_int4 + i, tma_bytes, false);
                     }
-                    __syncwarp();
+                    __builtin_amdgcn_wave_barrier();
 #else
                     recv_int4[token_idx * hidden_int4 + i] = out_int4;
 #endif
@@ -879,7 +885,7 @@ combine(dtype_t* recv_x, float* recv_topk_weights,
             }
 
             // Retired
-            __syncwarp();
+            __builtin_amdgcn_wave_barrier();
             if (lane_id == 0)
                 warp_retired[recv_warp_id] = true;
 

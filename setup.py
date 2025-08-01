@@ -33,11 +33,14 @@ if __name__ == '__main__':
     cxx_flags = ['-O3', '-Wno-deprecated-declarations', '-Wno-unused-variable',
                  '-Wno-sign-compare', '-Wno-reorder', '-Wno-attributes']
     nvcc_flags = ['-O3', '-Xcompiler', '-O3']
-    sources = ['csrc/deep_ep.cpp', 'csrc/kernels/runtime.cu', 'csrc/kernels/layout.cu', 'csrc/kernels/intranode.cu']
+    sources = ['csrc/deep_ep.cu', 'csrc/kernels/runtime.cu', 'csrc/kernels/layout.cu', 'csrc/kernels/intranode.cu']
     include_dirs = ['csrc/']
     library_dirs = []
     nvcc_dlink = []
     extra_link_args = []
+
+    archs = os.getenv("GPU_ARCHS", "native").split(";")
+    nvcc_flags.extend([f"--offload-arch={arch}" for arch in archs])
 
     # NVSHMEM flags
     if disable_nvshmem:
@@ -77,6 +80,7 @@ if __name__ == '__main__':
         cxx_flags.append('-DDISABLE_AGGRESSIVE_PTX_INSTRS')
         nvcc_flags.append('-DDISABLE_AGGRESSIVE_PTX_INSTRS')
 
+    cxx_flags.append('-std=c++17')
     # Put them together
     extra_compile_args = {
         'cxx': cxx_flags,
